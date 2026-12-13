@@ -203,8 +203,9 @@ def _mape(y_true: np.ndarray, y_pred: np.ndarray) -> float:
     mask = y_true > 0
     if mask.sum() == 0:
         return 0.0
+    # Each row's error is capped at 100 % (same definition as model_architecture.py)
     return float(np.mean(
-        np.minimum(100.0,
+        np.minimum(1.0,
                    np.abs((y_true[mask] - y_pred[mask]) / y_true[mask])) * 100
     ))
 
@@ -424,6 +425,9 @@ DEMAND_DROP = [
     "product_id", "sale_date",
     "daily_demand",           # target
     "daily_revenue",          # leakage: computed from demand × price
+    # Same-day aggregates of the sales being forecast: unknown until the
+    # day is over (and NaN/0 on zero-sales days, which reveals the target).
+    "avg_unit_price", "avg_discount_pct", "num_transactions", "return_count",
     "cat_Food & Beverage",    # reference category (avoid multicollinearity)
 ]
 
@@ -507,15 +511,22 @@ def train_demand_model(df: pd.DataFrame | None = None) -> dict:
     model.fit(X_tr, y_tr)
     preds = model.predict(X_te).clip(min=0)
 
+    # Naive baseline: same day last week (lag_7) on the same test rows
+    naive = X_te[:, feature_cols.index("lag_7")]
+
     final = {
         "test_mae":  mean_absolute_error(y_te, preds),
         "test_rmse": _rmse(y_te, preds),
         "test_mape": _mape(y_te, preds),
         "test_r2":   r2_score(y_te, preds),
+        "baseline_lag7_mae":  mean_absolute_error(y_te, naive),
+        "baseline_lag7_mape": _mape(y_te, naive),
     }
     run.log_metrics(final)
     log.info(f"  Test  MAE={final['test_mae']:.3f}  RMSE={final['test_rmse']:.3f}  "
              f"MAPE={final['test_mape']:.2f}%  R²={final['test_r2']:.4f}")
+    log.info(f"  Naive lag-7 baseline  MAE={final['baseline_lag7_mae']:.3f}  "
+             f"MAPE={final['baseline_lag7_mape']:.2f}%")
 
     # ── Built-in feature importance ───────────────────────────
     imp_df = pd.DataFrame({
@@ -698,17 +709,27 @@ def train_stockout_model(df: pd.DataFrame | None = None) -> dict:
     probs_te = model.predict_proba(X_te)[:, 1]
     preds_te = (probs_te >= STOCKOUT_THRESHOLD).astype(int)
 
+    # Rule-of-thumb baseline: flag a stockout whenever stock is below the reorder point
+    rule_te = X_te[:, feature_cols.index("is_below_reorder")].astype(int)
+
     final = {
         "test_roc_auc":   _safe_roc_auc(y_te, probs_te),
         "test_f1":        f1_score(y_te, preds_te, zero_division=0),
         "test_precision": precision_score(y_te, preds_te, zero_division=0),
         "test_recall":    recall_score(y_te, preds_te, zero_division=0),
+        "baseline_reorder_f1":        f1_score(y_te, rule_te, zero_division=0),
+        "baseline_reorder_precision": precision_score(y_te, rule_te, zero_division=0),
+        "baseline_reorder_recall":    recall_score(y_te, rule_te, zero_division=0),
     }
     run.log_metrics(final)
     log.info(f"  Test  AUC={final['test_roc_auc']:.4f}  "
              f"F1={final['test_f1']:.4f}  "
              f"Prec={final['test_precision']:.4f}  "
              f"Rec={final['test_recall']:.4f}")
+    log.info(f"  Below-reorder-point baseline  "
+             f"F1={final['baseline_reorder_f1']:.4f}  "
+             f"Prec={final['baseline_reorder_precision']:.4f}  "
+             f"Rec={final['baseline_reorder_recall']:.4f}")
 
     # ── Importance & SHAP ─────────────────────────────────────
     imp_df = pd.DataFrame({

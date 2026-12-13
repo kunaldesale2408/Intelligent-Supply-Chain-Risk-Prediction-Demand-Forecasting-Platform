@@ -1,19 +1,22 @@
 {
   "model": "stockout_prediction_v1",
   "metrics": {
-    "cv_auc_mean": 0.9818764819831763,
-    "cv_auc_std": 0.00779293926468216,
-    "cv_f1_mean": 0.8930638675790659,
-    "test_roc_auc": 0.9904007179279218,
-    "test_f1": 0.9475524475524476,
-    "test_precision": 0.9462290502793296,
-    "test_recall": 0.9488795518207283
+    "cv_auc_mean": 0.983411482858801,
+    "cv_auc_std": 0.002044679298686703,
+    "cv_f1_mean": 0.9139213937851236,
+    "test_roc_auc": 0.9803390313151701,
+    "test_f1": 0.9005681818181818,
+    "test_precision": 0.8838289962825279,
+    "test_recall": 0.917953667953668,
+    "baseline_reorder_f1": 0.7757234726688103,
+    "baseline_reorder_precision": 0.6646005509641874,
+    "baseline_reorder_recall": 0.9314671814671814
   },
   "params": {
-    "max_depth": 8,
+    "max_depth": null,
     "max_features": "sqrt",
-    "min_samples_leaf": 15,
-    "n_estimators": 100
+    "min_samples_leaf": 5,
+    "n_estimators": 200
   },
   "features": [
     "quantity_on_hand",

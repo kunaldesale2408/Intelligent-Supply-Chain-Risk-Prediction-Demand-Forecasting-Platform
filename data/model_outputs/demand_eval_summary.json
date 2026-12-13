@@ -1,20 +1,24 @@
 {
   "model": "demand_forecasting_v1",
   "metrics": {
-    "cv_mae_mean": 0.5955604458098815,
-    "cv_mae_std": 0.24343312896818092,
-    "cv_rmse_mean": 1.729640741538125,
-    "cv_mape_mean": 7.219209534218403,
-    "test_mae": 0.4522714349290934,
-    "test_rmse": 1.6013483430093653,
-    "test_mape": 5.720116059295751
+    "cv_mae_mean": 4.6887952955346615,
+    "cv_mae_std": 0.18415827889041675,
+    "cv_rmse_mean": 7.405890413034591,
+    "cv_mape_mean": 49.424748223018945,
+    "test_mae": 4.942193727444985,
+    "test_rmse": 7.74428396277854,
+    "test_mape": 49.50706030111135,
+    "baseline_lag7_mae": 6.7875,
+    "baseline_lag7_mape": 57.540023470116964,
+    "baseline_roll7_mae": 5.40777027027027,
+    "baseline_roll7_mape": 51.04063780306867
   },
   "params": {
-    "l2_regularization": 0.1,
+    "l2_regularization": 0.0,
     "learning_rate": 0.05,
-    "max_depth": 6,
-    "max_iter": 400,
-    "min_samples_leaf": 20
+    "max_depth": 4,
+    "max_iter": 200,
+    "min_samples_leaf": 50
   },
   "features": [
     "lag_7",

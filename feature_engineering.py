@@ -127,7 +127,7 @@ def build_demand_features(
     min_history_days: int = 30,
 ) -> pd.DataFrame:
     """
-    Build a product × day feature table for the XGBoost demand
+    Build a product × day feature table for the gradient-boosting demand
     forecasting model.
 
     Key feature groups
@@ -222,13 +222,16 @@ def build_demand_features(
         )
 
     # ── 5. Demand momentum & acceleration ────────────────────
+    # Built from demand up to YESTERDAY (shift(1)), like the rolling
+    # features above. Using today's demand here would leak the target:
+    # lag_7 + (today − 7 days ago) reconstructs today's demand exactly.
     daily["demand_delta_7d"] = (
         daily.groupby("product_id")["daily_demand"]
-             .transform(lambda s: s - s.shift(7))
+             .transform(lambda s: s.shift(1) - s.shift(8))
     )
     daily["demand_accel"] = (
         daily.groupby("product_id")["daily_demand"]
-             .transform(lambda s: s.diff().diff())
+             .transform(lambda s: s.shift(1).diff().diff())
     )
 
     # ── 6. Calendar features ──────────────────────────────────
@@ -427,8 +430,10 @@ def build_stockout_features(
         index="snapshot_date", columns="product_id",
         values="quantity_on_hand", aggfunc="min"
     )
-    df_pivot_future = df_pivot.copy()
-    for step in range(1, horizon_days + 1):
+    # Window starts TOMORROW (t+1): including day t would let same-day
+    # features such as is_zero_stock give the label away.
+    df_pivot_future = df_pivot.shift(-1)
+    for step in range(2, horizon_days + 1):
         shifted = df_pivot.shift(-step)
         df_pivot_future = df_pivot_future.combine(shifted, lambda a, b: np.minimum(a, b))
 
@@ -439,9 +444,13 @@ def build_stockout_features(
         .rename(columns={0: "future_min_stock"})
     )
     df = df.merge(future_min, on=["snapshot_date", "product_id"], how="left")
-    df["stockout_in_horizon"] = (
-        df["future_min_stock"].fillna(0) == 0
-    ).astype(int)
+    # The last days of the series have no complete look-ahead window.
+    # Drop them rather than labelling them as stockouts (fillna(0) did that).
+    n_before = len(df)
+    df = df[df["future_min_stock"].notna()].copy()
+    log.info(f"  Dropped {n_before - len(df):,} rows without a full "
+             f"{horizon_days}-day look-ahead window")
+    df["stockout_in_horizon"] = (df["future_min_stock"] == 0).astype(int)
 
     log.info(f"  Target balance: "
              f"{df['stockout_in_horizon'].mean()*100:.1f}% positive "
