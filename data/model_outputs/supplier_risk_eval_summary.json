@@ -2,9 +2,9 @@
   "model_regression": "supplier_risk_regression_v1",
   "model_classifier": "supplier_risk_classifier_v1",
   "metrics_regression": {
-    "test_mae": 0.04222940062694113,
-    "test_rmse": 0.05382917193318593,
-    "test_mape": 16.385107547720832
+    "test_mae": 0.042932054515168204,
+    "test_rmse": 0.05440536186132305,
+    "test_mape": 16.79932921020312
   },
   "metrics_classifier": {
     "test_f1_macro": 1.0,

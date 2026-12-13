@@ -529,9 +529,20 @@ def train_demand_model(
     if missing:
         log.warning(f"  Missing features (will skip): {missing}")
 
-    df = df.copy().sort_values(["product_id", "sale_date"])
+    # Sort by DATE first: TimeSeriesSplit and the hold-out split take rows
+    # in order, so sorting by product would hold out whole products instead
+    # of the most recent period.
+    df = df.copy().sort_values(["sale_date", "product_id"]).reset_index(drop=True)
     X  = df[available_features].copy()
     y  = df[DEMAND_TARGET].copy()
+
+    # Hold-out = last 20 % of dates (cut on a date boundary). Hyperparameter
+    # search and walk-forward CV only ever see the training period.
+    dates      = pd.to_datetime(df["sale_date"])
+    cutoff     = dates.drop_duplicates().iloc[int(dates.nunique() * 0.8)]
+    train_mask = (dates < cutoff).values
+    log.info(f"  Train: {dates[train_mask].min().date()} → {dates[train_mask].max().date()}  |  "
+             f"Hold-out: {cutoff.date()} → {dates.max().date()}")
 
     # HistGBM handles NaN natively — no imputation needed
     log.info(f"  Features: {len(available_features)}  |  Rows: {len(X):,}")
@@ -564,7 +575,7 @@ def train_demand_model(
                 cv=tss, scoring="neg_mean_absolute_error",
                 n_jobs=-1, refit=True, verbose=0,
             )
-            gs.fit(X, y)
+            gs.fit(X[train_mask], y[train_mask])
             best_model  = gs.best_estimator_
             best_params = gs.best_params_
             log.info(f"  Best params: {best_params}")
@@ -580,17 +591,17 @@ def train_demand_model(
                 early_stopping=True, validation_fraction=0.1,
                 n_iter_no_change=20,
             )
-            best_model.fit(X, y)
 
         run.log_params(best_params)
 
-        # ── Walk-forward evaluation ───────────────────────────
+        # ── Walk-forward evaluation (training period only) ────
         cv_maes, cv_rmses, cv_mapes = [], [], []
-        splits = list(tss.split(X))
+        X_cv, y_cv = X[train_mask], y[train_mask]
+        splits = list(tss.split(X_cv))
 
         for fold, (tr_idx, val_idx) in enumerate(splits):
-            X_tr, X_val = X.iloc[tr_idx], X.iloc[val_idx]
-            y_tr, y_val = y.iloc[tr_idx], y.iloc[val_idx]
+            X_tr, X_val = X_cv.iloc[tr_idx], X_cv.iloc[val_idx]
+            y_tr, y_val = y_cv.iloc[tr_idx], y_cv.iloc[val_idx]
 
             fold_model = HistGradientBoostingRegressor(
                 **best_params, random_state=42,
@@ -610,12 +621,11 @@ def train_demand_model(
             log.info(f"  Fold {fold+1}/{n_splits}  MAE={mae_:.3f}  "
                      f"RMSE={rmse_:.3f}  MAPE={mape_:.2f}%")
 
-        # ── Hold-out evaluation (last 20 % of time) ──────────
-        split_idx    = int(len(X) * 0.8)
-        X_train_fin  = X.iloc[:split_idx]
-        X_test_fin   = X.iloc[split_idx:]
-        y_train_fin  = y.iloc[:split_idx]
-        y_test_fin   = y.iloc[split_idx:]
+        # ── Hold-out evaluation (last 20 % of dates) ─────────
+        X_train_fin  = X[train_mask]
+        X_test_fin   = X[~train_mask]
+        y_train_fin  = y[train_mask]
+        y_test_fin   = y[~train_mask]
 
         best_model.fit(X_train_fin, y_train_fin)
         y_pred_fin   = best_model.predict(X_test_fin)
@@ -623,6 +633,10 @@ def train_demand_model(
         mae_final  = mean_absolute_error(y_test_fin, y_pred_fin)
         rmse_final = np.sqrt(mean_squared_error(y_test_fin, y_pred_fin))
         mape_final = _mape(y_test_fin.values, y_pred_fin)
+
+        # Naive baselines on the same hold-out rows
+        naive_lag7 = X_test_fin["lag_7"].values
+        naive_roll = X_test_fin["rolling_mean_7d"].values
 
         metrics = {
             "cv_mae_mean":   float(np.mean(cv_maes)),
@@ -632,6 +646,10 @@ def train_demand_model(
             "test_mae":      mae_final,
             "test_rmse":     rmse_final,
             "test_mape":     mape_final,
+            "baseline_lag7_mae":    float(mean_absolute_error(y_test_fin, naive_lag7)),
+            "baseline_lag7_mape":   _mape(y_test_fin.values, naive_lag7),
+            "baseline_roll7_mae":   float(mean_absolute_error(y_test_fin, naive_roll)),
+            "baseline_roll7_mape":  _mape(y_test_fin.values, naive_roll),
         }
         run.log_metrics(metrics)
 
@@ -639,6 +657,8 @@ def train_demand_model(
         log.info(f"  MAE  = {mae_final:.4f}  (avg units off per day)")
         log.info(f"  RMSE = {rmse_final:.4f}")
         log.info(f"  MAPE = {mape_final:.2f}%")
+        log.info(f"  Naive baselines: lag-7 MAPE = {metrics['baseline_lag7_mape']:.2f}%  |  "
+                 f"7-day mean MAPE = {metrics['baseline_roll7_mape']:.2f}%")
 
         # ── Actual vs Predicted plot ──────────────────────────
         if MPL_AVAILABLE:
@@ -794,9 +814,17 @@ def train_stockout_model(
     if missing:
         log.warning(f"  Missing features (will skip): {missing}")
 
-    df = df.copy().sort_values(["product_id", "snapshot_date"])
+    # Sort by DATE first so the splits below are chronological (see demand model)
+    df = df.copy().sort_values(["snapshot_date", "product_id"]).reset_index(drop=True)
     X  = df[available_features].fillna(0).copy()
     y  = df[STOCKOUT_TARGET].astype(int).copy()
+
+    # Hold-out = last 20 % of dates; tuning and CV only see the training period
+    dates      = pd.to_datetime(df["snapshot_date"])
+    cutoff     = dates.drop_duplicates().iloc[int(dates.nunique() * 0.8)]
+    train_mask = (dates < cutoff).values
+    log.info(f"  Train: {dates[train_mask].min().date()} → {dates[train_mask].max().date()}  |  "
+             f"Hold-out: {cutoff.date()} → {dates.max().date()}")
 
     pos_rate = y.mean()
     log.info(f"  Features: {len(available_features)}  |  Rows: {len(X):,}")
@@ -829,7 +857,7 @@ def train_stockout_model(
                 cv=tss, scoring="roc_auc",
                 n_jobs=-1, refit=True, verbose=0,
             )
-            gs.fit(X, y)
+            gs.fit(X[train_mask], y[train_mask])
             best_model  = gs.best_estimator_
             best_params = gs.best_params_
             log.info(f"  Best params: {best_params}")
@@ -842,32 +870,31 @@ def train_stockout_model(
                 **best_params,
                 class_weight="balanced", random_state=42, n_jobs=-1,
             )
-            best_model.fit(X, y)
 
         run.log_params(best_params)
 
-        # ── Walk-forward CV ───────────────────────────────────
+        # ── Walk-forward CV (training period only) ────────────
         cv_aucs, cv_f1s = [], []
-        for fold, (tr_idx, val_idx) in enumerate(tss.split(X)):
+        X_cv, y_cv = X[train_mask], y[train_mask]
+        for fold, (tr_idx, val_idx) in enumerate(tss.split(X_cv)):
             fm = RandomForestClassifier(
                 **best_params,
                 class_weight="balanced", random_state=42, n_jobs=-1,
             )
-            fm.fit(X.iloc[tr_idx], y.iloc[tr_idx])
-            proba = fm.predict_proba(X.iloc[val_idx])[:, 1]
-            preds = fm.predict(X.iloc[val_idx])
-            auc_  = roc_auc_score(y.iloc[val_idx], proba)
-            f1_   = f1_score(y.iloc[val_idx], preds, zero_division=0)
+            fm.fit(X_cv.iloc[tr_idx], y_cv.iloc[tr_idx])
+            proba = fm.predict_proba(X_cv.iloc[val_idx])[:, 1]
+            preds = fm.predict(X_cv.iloc[val_idx])
+            auc_  = roc_auc_score(y_cv.iloc[val_idx], proba)
+            f1_   = f1_score(y_cv.iloc[val_idx], preds, zero_division=0)
             cv_aucs.append(auc_)
             cv_f1s.append(f1_)
             log.info(f"  Fold {fold+1}/{n_splits}  ROC-AUC={auc_:.4f}  F1={f1_:.4f}")
 
-        # ── Hold-out evaluation ───────────────────────────────
-        split_idx   = int(len(X) * 0.8)
-        X_tr_fin    = X.iloc[:split_idx]
-        X_te_fin    = X.iloc[split_idx:]
-        y_tr_fin    = y.iloc[:split_idx]
-        y_te_fin    = y.iloc[split_idx:]
+        # ── Hold-out evaluation (last 20 % of dates) ─────────
+        X_tr_fin    = X[train_mask]
+        X_te_fin    = X[~train_mask]
+        y_tr_fin    = y[train_mask]
+        y_te_fin    = y[~train_mask]
 
         best_model.fit(X_tr_fin, y_tr_fin)
         y_proba     = best_model.predict_proba(X_te_fin)[:, 1]
@@ -878,6 +905,9 @@ def train_stockout_model(
         prec_final = precision_score(y_te_fin, y_pred_fin, zero_division=0)
         rec_final  = recall_score(y_te_fin, y_pred_fin, zero_division=0)
 
+        # Rule-of-thumb baseline: flag a stockout whenever stock is below the reorder point
+        rule_te = X_te_fin["is_below_reorder"].astype(int).values
+
         metrics = {
             "cv_auc_mean":   float(np.mean(cv_aucs)),
             "cv_auc_std":    float(np.std(cv_aucs)),
@@ -886,6 +916,9 @@ def train_stockout_model(
             "test_f1":       f1_final,
             "test_precision":prec_final,
             "test_recall":   rec_final,
+            "baseline_reorder_f1":        float(f1_score(y_te_fin, rule_te, zero_division=0)),
+            "baseline_reorder_precision": float(precision_score(y_te_fin, rule_te, zero_division=0)),
+            "baseline_reorder_recall":    float(recall_score(y_te_fin, rule_te, zero_division=0)),
         }
         run.log_metrics(metrics)
 
@@ -894,6 +927,8 @@ def train_stockout_model(
         log.info(f"  F1       = {f1_final:.4f}")
         log.info(f"  Precision= {prec_final:.4f}")
         log.info(f"  Recall   = {rec_final:.4f}")
+        log.info(f"  Below-reorder-point baseline: F1 = {metrics['baseline_reorder_f1']:.4f}  "
+                 f"Recall = {metrics['baseline_reorder_recall']:.4f}")
         log.info(f"\n{classification_report(y_te_fin, y_pred_fin, digits=4)}")
 
         # ── Evaluation plots ──────────────────────────────────

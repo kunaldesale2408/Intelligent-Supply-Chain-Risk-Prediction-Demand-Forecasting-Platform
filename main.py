@@ -278,7 +278,7 @@ class ForecastResponse(BaseModel):
     lower_bound_95: float = Field(..., description="Lower bound of 95% prediction interval")
     upper_bound_95: float = Field(..., description="Upper bound of 95% prediction interval")
     horizon_days: int
-    model_name: str = "xgboost_demand_v1"
+    model_name: str = "gbm_demand_v1"
     model_version: str = "1.0.0"
     generated_at: str
     top_features: list[FeatureContribution]
